@@ -183,7 +183,13 @@ one for measuring accuracy. Stop and restart with the next code before the next 
 both reads again with that slower model, on the stand, and sends a full report with words correct per
 minute, the words to look at (including dropped endings) and patterns. The scoring runs in the background on two of the Pi's four cores, so the next
 story can start straight away; if several sessions finish close together, their reports are scored one after
-another. Ctrl+C waits for any report still being scored. The audio is held in memory for this and deleted once it is scored. The report says plainly that learnling can get words wrong. Install
+another. Ctrl+C waits for any report still being scored.
+
+**Reports on the phone.** With `--from-phone`, each session's reports also show on the phone page at
+`http://learnling.local:8000/reports` (or the Pi's address, such as `http://172.20.10.11:8000/reports` on a
+phone hotspot). The quick report is there as soon as the session ends, and the full report appears under it
+once it is scored; the page refreshes itself while it waits. The reports are kept on the Pi in
+`~/learnling-reports/` and are never sent anywhere. Like the story page, anyone on the same WiFi can open it. The audio is held in memory for this and deleted once it is scored. The report says plainly that learnling can get words wrong. Install
 the model on the stand first with `pip install -e '.[asr]'`, and copy a converted model folder over from
 the laptop if you use Kid-Whisper.
 

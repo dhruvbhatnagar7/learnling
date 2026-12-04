@@ -92,8 +92,11 @@ def passage_path(name: str, folder: Path | None = None) -> Path:
     return Path(name)
 
 
-def make_handler(ask, folder: Path | None = None, on_saved=None):
-    """`on_saved(text)` is called with each story the parent saves, so a waiting stand can start."""
+def make_handler(ask, folder: Path | None = None, on_saved=None, reports=None):
+    """`on_saved(text)` is called with each story the parent saves, so a waiting stand can start.
+
+    With `reports` (a `reportbook.ReportBook`), the page also shows session reports at /reports.
+    """
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # keep the terminal quiet
             pass
@@ -109,11 +112,15 @@ def make_handler(ask, folder: Path | None = None, on_saved=None):
             self._send(status, json.dumps(data).encode(), "application/json")
 
         def do_GET(self):
+            if self.path == "/reports" and reports is not None:
+                return self._send(200, reports_page(reports.sessions()).encode(), "text/html; charset=utf-8")
             if self.path != "/":
                 return self._send(404, b"not found", "text/plain")
             current = (folder or PASSAGE_FOLDER) / TODAY
             saved = current.read_text().strip() if current.exists() else ""
-            self._send(200, PAGE.replace("{{SAVED}}", _html(saved)).encode(), "text/html; charset=utf-8")
+            link = REPORTS_LINK if reports is not None else ""
+            page = PAGE.replace("{{SAVED}}", _html(saved)).replace("{{REPORTS}}", link)
+            self._send(200, page.encode(), "text/html; charset=utf-8")
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
@@ -153,11 +160,12 @@ def _html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def serve_in_background(ask, on_saved, port: int = 8000, folder: Path | None = None) -> ThreadingHTTPServer:
+def serve_in_background(ask, on_saved, port: int = 8000, folder: Path | None = None,
+                        reports=None) -> ThreadingHTTPServer:
     """Serve the phone page on a background thread; `on_saved(text)` gets each saved story."""
     import threading
 
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(ask, folder, on_saved))
+    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(ask, folder, on_saved, reports))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -170,6 +178,73 @@ def serve(ask, port: int = 8000, folder: Path | None = None) -> None:  # pragma:
     except KeyboardInterrupt:
         pass
 
+
+REPORTS_LINK = '<p class="small"><a href="/reports">See reading reports</a></p>\n'
+
+_STATUS = {
+    "scoring": "The full report is being worked out. This page updates by itself.",
+    "failed": "The full report couldn't be made for this session.",
+}
+
+
+def _when(entry: dict) -> str:
+    try:
+        return datetime.fromisoformat(entry["when"]).strftime("%A %B %-d, %-I:%M %p")
+    except (KeyError, ValueError):
+        return ""
+
+
+def reports_page(sessions: list[dict]) -> str:
+    """The Reports view: the newest session on top, then past sessions."""
+    cards = []
+    for i, entry in enumerate(sessions):
+        if i == 1:
+            cards.append("<h2>Past sessions</h2>")
+        full = entry.get("full")
+        if full:
+            from learnling.fullreport import CAVEAT
+
+            full = full.replace(CAVEAT, CAVEAT.replace("\n", " "))  # let the phone wrap it
+        status = _STATUS.get(entry.get("full_status", ""), "")
+        parts = [f'<p class="when">{_html(_when(entry))}</p>',
+                 f'<div class="report">{_html(entry.get("quick", "").strip())}</div>']
+        if full:
+            parts.append('<details open><summary>Full report</summary>'
+                         f'<div class="report">{_html(full.strip())}</div></details>' if i == 0 else
+                         f'<details><summary>Full report</summary><div class="report">{_html(full.strip())}</div></details>')
+        elif status:
+            parts.append(f'<p class="small">{_html(status)}</p>')
+        cards.append('<div class="step">' + "".join(parts) + "</div>")
+    if not sessions:
+        cards.append('<p class="small">No reading sessions yet. Reports show up here after each session.</p>')
+    waiting = any(e.get("full_status") == "scoring" for e in sessions)
+    refresh = '<meta http-equiv="refresh" content="15">' if waiting else ""
+    return REPORTS_PAGE.replace("{{REFRESH}}", refresh).replace("{{CARDS}}", "\n".join(cards))
+
+
+_STYLE = """
+  body { font: 17px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 560px; padding: 16px; color: #222; background: #fbfaf7; }
+  h1 { font-size: 22px; margin: 4px 0 12px; }
+  h2 { font-size: 18px; margin: 24px 0 4px; }
+  .step { background: #fff; border: 1px solid #e4e1da; border-radius: 12px; padding: 14px; margin: 12px 0; }
+  .small { font-size: 14px; color: #666; }
+  .when { font-weight: 600; margin: 0 0 6px; }
+  .report { white-space: pre-wrap; overflow-wrap: anywhere; }
+  summary { cursor: pointer; color: #2f6f4f; font-weight: 600; margin-top: 10px; }
+  a { color: #2f6f4f; }
+"""
+
+REPORTS_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{REFRESH}}<title>learnling: reading reports</title>
+<style>""" + _STYLE + """</style></head>
+<body>
+<h1>Reading reports</h1>
+<p class="small"><a href="/">Back to today's story</a></p>
+{{CARDS}}
+</body></html>
+"""
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -190,7 +265,7 @@ PAGE = """<!doctype html>
 </style></head>
 <body>
 <h1>Today's story</h1>
-<div class="step">
+{{REPORTS}}<div class="step">
   <label class="button" for="photo">Take a photo of the reading page</label>
   <input id="photo" type="file" accept="image/*" capture="environment">
   <p class="small">Just the printed page, flat and in good light. The photo isn't kept.</p>
