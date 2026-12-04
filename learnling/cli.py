@@ -336,8 +336,12 @@ def cmd_stand(args: argparse.Namespace) -> None:
     speaker = live_io.Speaker(voice, light=light)
 
     from learnling.fullreport import ReportQueue
+    from learnling.reportbook import ReportBook
 
     reports = ReportQueue()
+    # With the phone page, each session's reports are also kept on the stand and
+    # shown at /reports, so a parent can read them on the phone.
+    book = ReportBook() if args.from_phone else None
 
     def closing_line() -> str | None:
         if not args.from_phone:
@@ -389,18 +393,23 @@ def cmd_stand(args: argparse.Namespace) -> None:
         print("\n" + body)
         _email(args.email_to, body)
         _maybe_save_report(result.orchestrator, args.save_report)
-        if keeper is not None and keeper.reads:
+        full_coming = keeper is not None and bool(keeper.reads)
+        session_id = book.add_session(_page_report(result), full_coming) if book is not None else None
+        if full_coming:
             from learnling.fullreport import full_report_text, score_reads
 
             reads, helped = list(keeper.reads), list(result.words_helped)
             keeper.clear()
 
             def full_report() -> None:
+                full = None
                 try:
                     scored = score_reads(reads, scorer, args.full_report_confidence, args.story_prompt)
+                    full = full_report_text(scored, helped)
                 finally:
                     reads.clear()  # the audio is never kept past this point
-                full = full_report_text(scored, helped)
+                    if session_id is not None:
+                        book.add_full(session_id, full)
                 print("\n" + full)
                 _email(args.email_to, full, subject="learnling full report")
 
@@ -426,11 +435,12 @@ def cmd_stand(args: argparse.Namespace) -> None:
 
     stories: queue.Queue[str] = queue.Queue()
     try:
-        page.serve_in_background(page.openai_vision(args.vision_model), stories.put, port=args.port)
+        page.serve_in_background(page.openai_vision(args.vision_model), stories.put, port=args.port, reports=book)
     except (RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     print(f"On a phone on the same WiFi, open http://learnling.local:{args.port}  (Ctrl+C to stop)")
+    print(f"Reading reports are at http://learnling.local:{args.port}/reports")
     try:
         while True:
             print("\nWaiting for a story from the phone page...")
@@ -439,6 +449,14 @@ def cmd_stand(args: argparse.Namespace) -> None:
         light.off()
     finally:
         finish_reports()
+
+
+def _page_report(result) -> str:
+    """The quick report for the phone page: a kind opening line, then what was measured."""
+    from learnling import emailer
+
+    body = emailer.report_text(result).split("\n", 2)[-1].strip()  # the page shows the date itself
+    return "Great reading! Here's how it went.\n\n" + body + "\n"
 
 
 def _email(to: str | None, body: str, subject: str | None = None) -> None:
