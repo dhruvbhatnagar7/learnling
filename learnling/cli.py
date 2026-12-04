@@ -320,10 +320,13 @@ def cmd_stand(args: argparse.Namespace) -> None:
     scorer = None
     if args.full_report:
         from learnling.asr.whisper import WhisperASR
+        from learnling.fullreport import SCORING_THREADS
 
         print(f"Loading {args.full_report} for the full report...")
         try:
-            scorer = WhisperASR(model_size=args.full_report)
+            # Fewer CPU threads, so the next session's live listening keeps up
+            # while this one's report is scored in the background.
+            scorer = WhisperASR(model_size=args.full_report, cpu_threads=SCORING_THREADS)
         except (ImportError, RuntimeError, ValueError, OSError) as exc:
             print(f"error: could not load {args.full_report} ({exc}). "
                   "The full report needs the 'asr' extra: pip install -e '.[asr]'", file=sys.stderr)
@@ -332,9 +335,9 @@ def cmd_stand(args: argparse.Namespace) -> None:
     light = live_io.ListeningLight(args.led_pin)
     speaker = live_io.Speaker(voice, light=light)
 
-    import threading
+    from learnling.fullreport import ReportQueue
 
-    scoring: list[threading.Thread] = []
+    reports = ReportQueue()
 
     def closing_line() -> str | None:
         if not args.from_phone:
@@ -346,12 +349,6 @@ def cmd_stand(args: argparse.Namespace) -> None:
                         " Otherwise, say goodbye!")
 
     def session(passage_text: str, approve: bool, announce: str | None = None) -> None:
-        # The stand scores one session at a time: let the last full report finish first.
-        for thread in scoring:
-            if thread.is_alive():
-                print("Finishing the last full report first...")
-            thread.join()
-        scoring.clear()
         print(f"Passage:\n\n  {passage_text}\n")
         buddy = buddy_mod.ReadingBuddy(passage_text, args.age, chat=chat)
         questions = buddy.questions(args.questions) if args.questions else []
@@ -407,14 +404,20 @@ def cmd_stand(args: argparse.Namespace) -> None:
                 print("\n" + full)
                 _email(args.email_to, full, subject="learnling full report")
 
-            # Scored in the background, so the stand is ready for the next story.
+            # Scored in the background, so the next story can start straight away.
             print("Scoring the reads again for the full report, in the background...")
-            thread = threading.Thread(target=full_report)
-            thread.start()
-            scoring.append(thread)
+            reports.add(full_report)
+
+    def finish_reports() -> None:
+        if reports.pending:
+            print(f"Finishing {reports.pending} full report(s) before stopping...")
+        reports.close()
 
     if not args.from_phone:
-        session(passage_text, approve=not args.skip_approval)
+        try:
+            session(passage_text, approve=not args.skip_approval)
+        finally:
+            finish_reports()
         return
 
     # Wait for stories from the phone page. Nobody is at a keyboard, so the
@@ -434,6 +437,8 @@ def cmd_stand(args: argparse.Namespace) -> None:
             session(_newest(stories), approve=False, announce=stand.STORY_READY_LINE)
     except KeyboardInterrupt:
         light.off()
+    finally:
+        finish_reports()
 
 
 def _email(to: str | None, body: str, subject: str | None = None) -> None:

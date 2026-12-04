@@ -15,8 +15,11 @@ pointer for the adult, a hint of what to listen for, not a score.
 from __future__ import annotations
 
 import os
+import queue
 import re
+import sys
 import tempfile
+import threading
 
 from learnling.agents.reading import ReadingAgent, normalize_words
 from learnling.patterns import PATTERN_NAMES
@@ -49,6 +52,56 @@ class ReadKeeper:
 
     def clear(self) -> None:
         self.reads = []
+
+
+#: CPU threads for the full-report model. A Raspberry Pi 5 has four cores and
+#: the live recogniser uses two, so scoring in the background leaves it room to
+#: follow the next reader without falling behind.
+SCORING_THREADS = 2
+
+
+class ReportQueue:
+    """Full reports scored one after another on a background thread.
+
+    The stand hands each finished session's report here and goes straight back
+    to waiting for the next story; nobody waits for the scoring. Reports from
+    sessions that pile up are scored in order.
+    """
+
+    def __init__(self):
+        self._jobs: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
+
+    def add(self, job) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._work, name="full-report")
+            self._thread.start()
+        self._jobs.put(job)
+
+    @property
+    def pending(self) -> int:
+        """Reports added and not finished yet."""
+        return self._jobs.unfinished_tasks
+
+    def close(self) -> None:
+        """Finish the reports still waiting, then stop."""
+        if self._thread is None:
+            return
+        self._jobs.put(None)
+        self._thread.join()
+        self._thread = None
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            try:
+                if job is None:
+                    return
+                job()
+            except Exception as exc:  # noqa: BLE001 - one bad report must not stop the next
+                print(f"Could not make the full report: {exc}", file=sys.stderr)
+            finally:
+                self._jobs.task_done()
 
 
 def score_reads(reads, asr, confidence: float = FULL_REPORT_CONFIDENCE, story_prompt: bool = False):
