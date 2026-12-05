@@ -360,7 +360,8 @@ def cmd_stand(args: argparse.Namespace) -> None:
             questions = _approve_questions(questions)
         if voice is not None:
             orchestrator = Orchestrator(LearnerProfile(age_years=args.age))
-            fixed = [live.orchestrator_say(orchestrator, stand.GO_LINE)]
+            fixed = [live.orchestrator_say(orchestrator, stand.GO_LINE), stand.QUIET_READ_LINE,
+                     stand.AFTER_READ_LINE, "Great reading!"]
             lines = fixed + [buddy.spoken(q) for q in questions]
             if closing_line():
                 lines += [closing_line(), stand.BYE_LINE]
