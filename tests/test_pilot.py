@@ -42,10 +42,11 @@ class FakeStand:
     def __init__(self, home: Path):
         self.folder = home / pilot.PILOT_FOLDER
         self.corrupt: set[str] = set()
+        self.machine = "the-stand"
 
     def __call__(self, cmd, input=None, capture_output=False, text=False):
         if cmd[0] == "ssh" and "sha256sum" in cmd[2]:
-            lines = [
+            lines = [f"LEARNLING-ID:{self.machine}"] + [
                 f"{hashlib.sha256(p.read_bytes()).hexdigest()}  ./{p.relative_to(self.folder)}"
                 for p in sorted(self.folder.rglob("*")) if p.is_file()
             ]
@@ -132,3 +133,21 @@ def test_an_unreachable_stand_is_an_error_not_an_empty_copy(tmp_path):
 
     with pytest.raises(ValueError, match="Could not reach"):
         pilot.run_copy("pi@stand", dest=tmp_path, run=offline)
+
+
+def test_copy_refuses_to_run_on_the_stand_itself(tmp_path, monkeypatch):
+    # Run on the Pi, the "copy" and the stand's files are the same, and clearing
+    # the stand would delete them.
+    stand = _stand_with_readings(tmp_path)
+    stand.machine = pilot.machine_id()
+    with pytest.raises(ValueError, match="this computer"):
+        pilot.run_copy("pi@stand", dest=stand.folder, run=stand)
+    assert len(list(stand.folder.rglob("*.wav"))) == 2
+
+
+def test_copy_refuses_when_the_stand_does_not_say_who_it_is(tmp_path):
+    def old_shell(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="abc  ./child01/x.wav\n")
+
+    with pytest.raises(ValueError, match="Couldn't tell"):
+        pilot.run_copy("pi@stand", dest=tmp_path, run=old_shell)
