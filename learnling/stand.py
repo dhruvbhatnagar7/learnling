@@ -38,6 +38,10 @@ BYE_LINE = "Goodbye! See you next time."
 #: it; there is no word for them to say first, since a single short word like
 #: "read" is easily missed.
 GO_LINE = "When I say go, start reading. Ready? Go!"
+#: Said as soon as the second read ends, so the reader knows they were heard.
+AFTER_READ_LINE = "Great reading! Let me think of some questions for you."
+#: Said before the second read, which has no hints.
+QUIET_READ_LINE = "This time I'll just listen quietly while you read."
 
 #: What the stand says when a story arrives from the phone page.
 STORY_READY_LINE = "I have your story ready. Say ready when you want to read."
@@ -142,7 +146,14 @@ def run_stand(
         wait_for(recognizer, open_mic, WAKE_WORDS, light, on_status=on_status)
     speak(buddy.greet())
 
+    import time
+
+    def timed(label: str, started: float) -> None:
+        on_status(f"  ({label}: {time.monotonic() - started:.1f} s)")
+
     def reading(hints: bool):
+        if not hints:
+            speak(QUIET_READ_LINE)
         speak(_line(orchestrator, GO_LINE))
         if light:
             light.on()
@@ -152,6 +163,9 @@ def run_stand(
         utterance = run_reading(coach, chunks, speak, stop_when=said_stop_word)
         if light:
             light.off()
+        ended = time.monotonic()
+        on_status(f"  (read {1 if hints else 2} ended: {coach.end_reason}, "
+                  f"{coach.heard_seconds - coach.last_heard_at:.1f} s after the last word heard)")
         on_status(f"  (read heard as: {utterance.text})")
         # A reader who stops partway is scored on the part they read, not
         # marked as skipping the rest of the page.
@@ -164,21 +178,37 @@ def run_stand(
         orchestrator.handle_utterance(_without_stop_word(utterance))
         orchestrator.load_passage(passage_text)
         result = orchestrator.session.events[-1]["report_notes"]["reading_result"]
+        timed("scoring the read", ended)
         return coach, result
 
     first_coach, first = reading(hints=hints)
     helped = list(dict.fromkeys(e.word for e in first_coach.events))
-    speak(buddy.after_first_read(helped, first.accuracy))
+    started = time.monotonic()
+    line = buddy.after_first_read(helped, first.accuracy)
+    timed("writing the line after read 1", started)
+    started = time.monotonic()
+    speak(line)
+    timed("saying it", started)
     second_coach, _ = reading(hints=False)
+    started = time.monotonic()
+    speak(AFTER_READ_LINE if questions else "Great reading!")
+    timed("saying the line after read 2", started)
 
     for question in questions:
+        started = time.monotonic()
         speak(buddy.ask(question))
+        timed("asking a question", started)
         if light:
             light.on()
         answer = listen(recognizer, open_mic(15.0), quiet_after=2.0, max_seconds=15.0)
         if light:
             light.off()
-        speak(buddy.answer(" ".join(answer)))
+        started = time.monotonic()
+        reply = buddy.answer(" ".join(answer))
+        timed("writing the answer", started)
+        started = time.monotonic()
+        speak(reply)
+        timed("saying it", started)
 
     seconds = first_coach.heard_seconds + second_coach.heard_seconds
     if closing:

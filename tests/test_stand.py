@@ -94,6 +94,23 @@ def test_a_whole_session_by_voice():
     assert "by email" in report_text(session, full_report_coming=True)
 
 
+def test_the_reader_hears_something_right_after_the_second_read():
+    from learnling.stand import AFTER_READ_LINE, QUIET_READ_LINE
+
+    rec = PhaseRecognizer([
+        [(1.0, "im ready to read")],
+        [(0.5, PASSAGE)],
+        [(0.5, PASSAGE)],
+        [(1.0, "the park")],
+    ])
+    spoken = []
+    buddy = ReadingBuddy(PASSAGE, 8, chat=FakeChat("Nice!"))
+    run_stand(PASSAGE, rec, open_mic, spoken.append, buddy, ["Where did the dog go?"], on_status=lambda text: None)
+    assert QUIET_READ_LINE in spoken
+    after = spoken.index(AFTER_READ_LINE)
+    assert spoken[after + 1] == "Where did the dog go?"
+
+
 def test_no_hints_keeps_the_first_read_quiet():
     rec = PhaseRecognizer([
         [(1.0, "im ready to read")],

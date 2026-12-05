@@ -101,6 +101,15 @@ class CoachEvent:
 # New words heard since the last match that show the reader is still going.
 _STILL_READING_WORDS = 3
 
+#: A pause this long with only a few words of the page left ends the read: the
+#: recogniser often misses the last word or two, and waiting for them leaves
+#: the reader sitting in silence, unsure if learnling heard them.
+NEAR_END_WORDS = 3
+NEAR_END_QUIET_SECONDS = 2.5
+#: In a read without hints nobody steps in when the reader stops, so a pause
+#: this long anywhere ends the read.
+QUIET_READ_GIVE_UP_SECONDS = 10.0
+
 #: How far back a heard word may be on the page and still count as the
 #: reader going back over it (starting the sentence again after a hint).
 _REREAD_WINDOW = 12
@@ -142,6 +151,7 @@ class ReadingCoach:
         self._started = False
         self._heard_at_move = 0
         self._seen_words = 0
+        self.last_heard_at = 0.0
         self.recognizer.reset()
 
     def _speakable(self, text: str) -> str:
@@ -159,6 +169,8 @@ class ReadingCoach:
 
         new_words = heard[self._seen_words:]
         self._seen_words = len(heard)
+        if new_words:
+            self.last_heard_at = self.heard_seconds
 
         before = self.tracker.position
         if self.tracker.update(heard) > before:
@@ -205,6 +217,21 @@ class ReadingCoach:
     @property
     def finished(self) -> bool:
         return self.tracker.finished
+
+    def quiet_end(self) -> str | None:
+        """Why the reader looks done although the last word wasn't heard, or None."""
+        if not self._started or self.tracker.finished:
+            return None
+        quiet = self.heard_seconds - self.last_heard_at
+        left = len(self.tracker.expected) - self.tracker.position
+        # With hints on, a stall a few words from the end still gets its hint;
+        # only a missed last word ends the read here.
+        near = 1 if self.hints else NEAR_END_WORDS
+        if left <= near and quiet >= NEAR_END_QUIET_SECONDS:
+            return f"paused with {left} word(s) of the page left"
+        if not self.hints and quiet >= QUIET_READ_GIVE_UP_SECONDS:
+            return f"quiet for {quiet:.0f} s"
+        return None
 
     def finish(self):
         """Close the reading; returns the recogniser's final Utterance."""
@@ -277,6 +304,7 @@ def run_reading(coach: ReadingCoach, chunks, speak, done_after_seconds: float = 
     returns true, for example when the reader says "done".
     """
     finished_at = None
+    coach.end_reason = "the microphone time ran out"
     chunks = iter(chunks)
     try:
         for pcm in chunks:
@@ -284,10 +312,16 @@ def run_reading(coach: ReadingCoach, chunks, speak, done_after_seconds: float = 
             if event is not None:
                 speak(event.spoken)
             if stop_when is not None and stop_when(coach):
+                coach.end_reason = "the reader said they were done"
+                break
+            quiet = coach.quiet_end()
+            if quiet:
+                coach.end_reason = quiet
                 break
             if coach.finished and finished_at is None:
                 finished_at = coach.heard_seconds
             if finished_at is not None and coach.heard_seconds - finished_at >= done_after_seconds:
+                coach.end_reason = "the last word was heard"
                 break
     finally:
         # Let go of the microphone now rather than whenever the generator is

@@ -199,3 +199,25 @@ def test_going_back_over_read_words_holds_off_the_first_hint():
 def test_silence_after_a_hint_still_gets_the_word():
     coach = ReadingCoach(REREAD, ScriptedRecognizer([(0.5, "letters went by boat then")]), age_years=10)
     assert _run(coach, 8) == [(4, "hint", "inventors"), (7, "supply", "inventors")]
+
+
+def test_a_quiet_read_ends_soon_when_the_last_words_are_missed():
+    # The recogniser never hears "park"; the read still ends a few seconds later.
+    coach = _coach([(0.5, "the big dog ran to the")], hints=False)
+    run_reading(coach, (TENTH for _ in range(300)), lambda text: None)
+    assert coach.heard_seconds < 4
+    assert "left" in coach.end_reason
+
+
+def test_a_quiet_read_gives_up_after_a_long_silence():
+    coach = _coach([(0.5, "the big")], hints=False)
+    run_reading(coach, (TENTH for _ in range(300)), lambda text: None)
+    assert 10 <= coach.heard_seconds < 11.5
+    assert "quiet" in coach.end_reason
+
+
+def test_a_hinted_read_still_hints_near_the_end():
+    coach = _coach([(0.5, "the big dog ran to")], age_years=8)
+    said = []
+    run_reading(coach, (TENTH for _ in range(80)), lambda text: said.append(text))
+    assert any("starts with" in line for line in said)
