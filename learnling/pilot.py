@@ -129,6 +129,20 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def machine_id() -> str:
+    """Something that tells this computer apart from the stand: its machine id and name."""
+    import socket
+
+    try:
+        mid = Path("/etc/machine-id").read_text().strip()
+    except OSError:
+        mid = ""
+    return mid + socket.gethostname()
+
+
+_ID_PREFIX = "LEARNLING-ID:"
+
+
 def run_copy(host: str, dest: Path | None = None, run=subprocess.run) -> list[str]:
     """Move every recording from the stand at `host` to this computer.
 
@@ -136,17 +150,33 @@ def run_copy(host: str, dest: Path | None = None, run=subprocess.run) -> list[st
     and only then deletes from the stand the files that arrived intact. A
     file that already exists here with different contents is left on the
     stand. Returns the paths copied, relative to the pilot folder.
+
+    Run it on the laptop, never on the stand itself: there the copy and the
+    original are the same files, and clearing the stand would delete them.
+    That case is refused before anything is copied or removed.
     """
     dest = dest or pilot_root()
     listing = run(
-        ["ssh", host, f"cd {PILOT_FOLDER} 2>/dev/null && find . -type f -exec sha256sum {{}} +"],
+        ["ssh", host, f'echo "{_ID_PREFIX}$(cat /etc/machine-id 2>/dev/null)$(hostname)"; '
+                      f"cd {PILOT_FOLDER} 2>/dev/null && find . -type f -exec sha256sum {{}} +"],
         capture_output=True, text=True,
     )
     if listing.returncode == 255:
         # ssh's own exit code for "could not connect".
         raise ValueError(f"Could not reach {host} over SSH: {listing.stderr.strip()}")
+    lines = listing.stdout.splitlines()
+    stand_id = next((line[len(_ID_PREFIX):] for line in lines if line.startswith(_ID_PREFIX)), None)
+    if stand_id is None or stand_id == machine_id():
+        raise ValueError(
+            f"{host} is this computer. Run 'learnling pilot copy' on the laptop, not on the stand: "
+            "here it would delete the recordings. Nothing was copied or removed."
+            if stand_id is not None else
+            f"Couldn't tell whether {host} is this computer, so nothing was copied or removed."
+        )
     remote: dict[str, str] = {}
-    for line in listing.stdout.splitlines():
+    for line in lines:
+        if line.startswith(_ID_PREFIX):
+            continue
         digest, _, name = line.partition("  ")
         if digest and name:
             remote[name.removeprefix("./")] = digest
